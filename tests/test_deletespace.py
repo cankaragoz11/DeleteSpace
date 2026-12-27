@@ -245,3 +245,63 @@ def test_stdin_cannot_be_edited_in_place(monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", FakeStdio(b"a b"))
     assert run("-", "-i") == 1
     assert "--in-place" in capsys.readouterr().err
+
+
+# ---------- the window ----------
+
+@pytest.mark.parametrize(
+    ("mode", "expected", "removed"),
+    [("spaces", "ab\nc\td\n", 3), ("all", "abcd", 6), ("trim", "a b\nc\td\n", 2), ("tabs", "a b \n cd\n", 1)],
+)
+def test_clean_text(mode, expected, removed):
+    assert ds.clean_text("a b \n c\td\n", mode) == (expected, removed)
+
+
+def test_both_languages_have_every_text():
+    assert ds.WINDOW_TEXT["en"].keys() == ds.WINDOW_TEXT["tr"].keys()
+
+
+@pytest.fixture
+def window():
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no screen")
+    root.withdraw()
+    yield ds.Window(root, "en")
+    root.destroy()
+
+
+def test_window_cleans_while_typing(window):
+    assert "disabled" in window.copy_button.state()
+    window.before.insert("1.0", "a  b c")
+    window.root.update()
+    assert window.result() == "abc"
+    assert window.status.cget("text") == "3 characters removed"
+    window.mode.set("collapse")
+    window.refresh()
+    assert window.result() == "a b c"
+    assert window.status.cget("text") == "1 character removed"
+    assert "disabled" not in window.copy_button.state()
+
+
+def test_window_keeps_encoding_and_line_endings(window, tmp_path):
+    source, target = tmp_path / "not.txt", tmp_path / "out.txt"
+    source.write_bytes("ş ı\r\nğ x\r\n".encode("cp1254"))
+    window.load(source)
+    window.write(target)
+    assert target.read_bytes() == "şı\r\nğx\r\n".encode("cp1254")
+    assert source.read_bytes() == "ş ı\r\nğ x\r\n".encode("cp1254")
+
+
+def test_window_reports_a_file_it_cannot_write(window, tmp_path):
+    window.before.insert("1.0", "a b")
+    window.refresh()
+    window._try(window.write, str(tmp_path / "missing" / "x.txt"))
+    assert window.status.cget("text").startswith("Could not open or save")
+
+
+def test_no_arguments_opens_the_window(monkeypatch):
+    monkeypatch.setattr(ds, "open_window", lambda: 7)
+    assert ds.main([]) == 7
