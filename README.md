@@ -19,7 +19,9 @@ Prefer not to type commands? Double-click `deletespace.py` (or run `deletespace`
 
 ## Install
 
-You need Python 3.9 or newer. Nothing else.
+**On Windows, without Python:** download [**DeleteSpace.exe**](https://github.com/cankaragoz11/DeleteSpace/releases/latest/download/DeleteSpace.exe) and double-click it. It opens the window; dropping a text file on it opens that file. The program isn't signed, so Windows may say it doesn't know it: choose *More info*, then *Run anyway*. GitHub builds it from this code, and the release lists its SHA-256 fingerprint.
+
+**Everywhere else, and for the command line,** you need Python 3.9 or newer. Nothing else.
 
 **Just the file:** download [`deletespace.py`](deletespace.py) and run it with `python deletespace.py ...`.
 
@@ -82,6 +84,7 @@ No. Files are read line by line, so memory use stays small. The result is writte
 
 Metin dosyalarındaki boşlukları silen küçük bir komut satırı aracı. Python 3.9 veya üstü yeter.
 
+- **En kolayı (Windows):** [**DeleteSpace.exe**](https://github.com/cankaragoz11/DeleteSpace/releases/latest/download/DeleteSpace.exe) dosyasını indir, çift tıkla. Python gerekmez. Windows programı tanımadığını söylerse *Ek bilgi*, sonra *Yine de çalıştır* de. Üstüne bir metin dosyası bırakırsan onu açar.
 - Komut yazmak istemiyorsan `deletespace.py` dosyasına çift tıkla: metni sola yapıştır, temiz halini sağdan kopyala. Dosya da açabilirsin; sen kaydetmeden hiçbir dosya değişmez.
 - `python deletespace.py dosya.txt` → sonuç `dosya_nospace.txt` olarak kaydedilir, orijinale dokunulmaz.
 - `--trim` satır başı/sonundaki boşlukları, `--collapse` art arda gelen boşlukları teke indirir, `--all` sekme ve satır sonları dahil hepsini siler.

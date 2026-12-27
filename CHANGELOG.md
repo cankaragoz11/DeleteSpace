@@ -1,8 +1,9 @@
 # Changelog
 
-## [Unreleased]
+## [1.1.0] - 2026-12-28
 
 ### Added
+- **DeleteSpace.exe:** a single Windows program that needs no Python. Double-click it for the window, or drop a text file on it.
 - **A window:** started without arguments (or with a double-click), DeleteSpace opens a window. Paste text or open a file, pick what to remove and copy or save the result. In English and Turkish.
 
 ## [1.0.0] - 2026-12-23
