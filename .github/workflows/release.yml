@@ -1,0 +1,57 @@
+name: Release
+
+# A tag like v1.2.0 builds DeleteSpace.exe, tries it once and publishes it with the notes from CHANGELOG.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install pytest pyinstaller==6.22.3
+      - run: python -m pytest -q
+
+      - name: Build DeleteSpace.exe
+        run: pyinstaller --onefile --windowed --name DeleteSpace --icon "${{ github.workspace }}\assets\icon.ico" deletespace.py
+
+      - name: Open a file with it
+        shell: pwsh
+        run: |
+          "a  b" | Set-Content try.txt
+          Start-Process dist/DeleteSpace.exe -ArgumentList try.txt
+          foreach ($i in 1..60) {
+            Start-Sleep -Milliseconds 500
+            $w = Get-Process DeleteSpace -ErrorAction SilentlyContinue | Where-Object MainWindowTitle -eq "DeleteSpace"
+            if ($w) { "The window opened."; Stop-Process -Name DeleteSpace; exit 0 }
+          }
+          throw "DeleteSpace.exe did not open its window"
+
+      - name: Notes and fingerprint
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          $lines = Get-Content CHANGELOG.md -Encoding utf8
+          $start = ($lines | Select-String -Pattern "^## \[$([regex]::Escape($version))\]").LineNumber
+          if (-not $start) { throw "CHANGELOG.md has no section for $version" }
+          $rest = $lines[$start..($lines.Count - 1)]
+          $end = ($rest | Select-String -Pattern "^## \[").LineNumber | Select-Object -First 1
+          $notes = if ($end) { $rest[0..($end - 2)] } else { $rest }
+          $hash = (Get-FileHash dist/DeleteSpace.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  DeleteSpace.exe" | Set-Content dist/DeleteSpace.exe.sha256 -Encoding ascii
+          ($notes + "", "**SHA-256** of DeleteSpace.exe: ``$hash``") -join "`n" | Set-Content notes.md -Encoding utf8
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" dist/DeleteSpace.exe dist/DeleteSpace.exe.sha256 deletespace.py `
+            --title "DeleteSpace ${{ github.ref_name }}" --notes-file notes.md
