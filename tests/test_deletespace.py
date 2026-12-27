@@ -1,5 +1,6 @@
 import io
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -264,10 +265,14 @@ def test_both_languages_have_every_text():
 @pytest.fixture
 def window():
     tk = pytest.importorskip("tkinter")
-    try:
-        root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("no screen")
+    for attempt in range(5):  # creating Tk many times in one process fails now and then on Windows
+        try:
+            root = tk.Tk()
+            break
+        except tk.TclError:
+            if attempt == 4:
+                pytest.skip("no screen")
+            time.sleep(0.2)
     root.withdraw()
     yield ds.Window(root, "en")
     root.destroy()
