@@ -263,7 +263,8 @@ class Window:
         ttk.Label(frame, text=title).grid(row=2, column=column, sticky="w", padx=pad)
         box = ttk.Frame(frame)
         box.grid(row=3, column=column, sticky="nsew", padx=pad, pady=(4, 0))
-        text = tk.Text(box, width=10, height=8, wrap="word", undo=True, font=("Consolas", 11) if sys.platform == "win32" else "TkFixedFont", padx=8, pady=6)
+        font = ("Consolas", 11) if sys.platform == "win32" else "TkFixedFont"
+        text = tk.Text(box, width=10, height=8, wrap="word", undo=True, font=font, padx=8, pady=6)
         bar = ttk.Scrollbar(box, command=text.yview)
         text.configure(yscrollcommand=bar.set)
         bar.pack(side="right", fill="y")
