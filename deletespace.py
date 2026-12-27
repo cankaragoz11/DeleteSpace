@@ -26,7 +26,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 # Encodings tried when --encoding is not given. Files saved by old Notepad
 # versions on a Turkish Windows are cp1254 ("ANSI"), not UTF-8.
@@ -334,7 +334,7 @@ class Window:
         self.status.configure(text=self.text["copied"])
 
 
-def open_window() -> int:
+def open_window(file: str = "") -> int:
     try:
         import tkinter as tk
         if sys.platform == "win32":
@@ -345,15 +345,21 @@ def open_window() -> int:
         print(f"The window could not be opened ({e}). Give a file name instead, for example: deletespace notes.txt",
               file=sys.stderr)
         return 2
+    if getattr(sys, "frozen", False):
+        root.iconbitmap(default=sys.executable)  # DeleteSpace.exe carries its own icon
     root.geometry("860x560")
-    Window(root, window_language())
+    window = Window(root, window_language())
+    window._try(window.load, file)
     root.mainloop()
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    if not (sys.argv[1:] if argv is None else argv):
+    given = sys.argv[1:] if argv is None else argv
+    if not given:
         return open_window()
+    if sys.stdout is None:  # DeleteSpace.exe has no console: a file dropped on it opens in the window
+        return open_window(given[0])
     parser = argparse.ArgumentParser(
         description="Remove spaces from text files. The original is not changed unless you use --in-place.",
         epilog="Started without any arguments, it opens a window you can paste text into.")

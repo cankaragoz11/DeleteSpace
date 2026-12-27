@@ -310,3 +310,13 @@ def test_window_reports_a_file_it_cannot_write(window, tmp_path):
 def test_no_arguments_opens_the_window(monkeypatch):
     monkeypatch.setattr(ds, "open_window", lambda: 7)
     assert ds.main([]) == 7
+
+
+def test_the_program_without_a_console_opens_the_file_in_the_window(monkeypatch):
+    opened = []
+    monkeypatch.setattr(ds, "open_window", lambda file="": opened.append(file) or 0)
+    assert ds.main([]) == 0
+    with monkeypatch.context() as m:
+        m.setattr(ds.sys, "stdout", None)
+        assert ds.main(["notes.txt", "other.txt"]) == 0
+    assert opened == ["", "notes.txt"]
