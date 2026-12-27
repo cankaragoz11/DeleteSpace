@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **A window:** started without arguments (or with a double-click), DeleteSpace opens a window. Paste text or open a file, pick what to remove and copy or save the result. In English and Turkish.
+
 ## [1.0.0] - 2026-12-23
 
 ### Added

@@ -13,6 +13,10 @@ After:   HelloWorld
 
 The original file is not changed unless you ask for it with `--in-place`. Line endings and the file's encoding (UTF-8, UTF-8 with BOM, Turkish Windows "ANSI") stay as they were.
 
+Prefer not to type commands? Double-click `deletespace.py` (or run `deletespace` without a file name): paste your text on the left, copy the clean version on the right.
+
+![The DeleteSpace window: text with too many spaces on the left, the cleaned text on the right](docs/window.png)
+
 ## Install
 
 You need Python 3.9 or newer. Nothing else.
@@ -31,6 +35,7 @@ The examples below use `deletespace`; with the single file, write `python delete
 ## Usage
 
 ```bash
+deletespace                              # opens the window
 deletespace notes.txt                    # saves notes_nospace.txt next to the original
 deletespace notes.txt -o clean.txt       # choose the output file
 deletespace notes.txt --trim             # only spaces at the start and end of each line
@@ -77,6 +82,7 @@ No. Files are read line by line, so memory use stays small. The result is writte
 
 Metin dosyalarındaki boşlukları silen küçük bir komut satırı aracı. Python 3.9 veya üstü yeter.
 
+- Komut yazmak istemiyorsan `deletespace.py` dosyasına çift tıkla: metni sola yapıştır, temiz halini sağdan kopyala. Dosya da açabilirsin; sen kaydetmeden hiçbir dosya değişmez.
 - `python deletespace.py dosya.txt` → sonuç `dosya_nospace.txt` olarak kaydedilir, orijinale dokunulmaz.
 - `--trim` satır başı/sonundaki boşlukları, `--collapse` art arda gelen boşlukları teke indirir, `--all` sekme ve satır sonları dahil hepsini siler.
 - Word'den veya bir siteden kopyalanan metinde boşluk silinmiyorsa `--invisible` ekle (görünmez boşluklar).
