@@ -10,6 +10,7 @@ Examples:
     python deletespace.py *.txt --in-place          -> cleans every .txt file, keeps .bak copies
     python deletespace.py notes.txt --dry-run       -> only shows how much would be removed
     type notes.txt | python deletespace.py -        -> reads standard input, writes standard output
+    python deletespace.py                           -> opens a window to paste text into (or double-click the file)
 """
 
 from __future__ import annotations
@@ -172,9 +173,189 @@ def _stdio(stream, encoding: str):
     return io.TextIOWrapper(stream.buffer, encoding=encoding, newline="", write_through=True)
 
 
+# ---------- the window ----------
+
+WINDOW_TEXT = {
+    "en": {
+        "title": "DeleteSpace", "before": "Your text", "after": "Result",
+        "spaces": "All spaces", "trim": "Start and end of lines", "collapse": "Repeated spaces", "tabs": "Tabs",
+        "all": "Everything, line breaks too", "invisible": "Invisible characters too (text copied from Word or the web)",
+        "open": "Open file…", "save": "Save result…", "copy": "Copy result", "empty": "Paste or type some text on the left.",
+        "removed": "{n} characters removed", "one": "1 character removed", "none": "Nothing to remove", "copied": "Copied.",
+        "saved": "Saved: {name}", "big": "This file is larger than 5 MB. Use the command line for it.",
+        "failed": "Could not open or save the file: {why}", "files": "Text files", "every": "All files",
+    },
+    "tr": {
+        "title": "DeleteSpace", "before": "Metnin", "after": "Sonuç",
+        "spaces": "Bütün boşluklar", "trim": "Satır başı ve sonu", "collapse": "Art arda boşluklar", "tabs": "Sekmeler",
+        "all": "Hepsi, satır sonları da", "invisible": "Görünmez karakterler de (Word'den ya da siteden kopyalanan metin)",
+        "open": "Dosya aç…", "save": "Sonucu kaydet…", "copy": "Sonucu kopyala", "empty": "Sol tarafa metin yapıştır ya da yaz.",
+        "removed": "{n} karakter silindi", "one": "1 karakter silindi", "none": "Silinecek bir şey yok", "copied": "Kopyalandı.",
+        "saved": "Kaydedildi: {name}", "big": "Bu dosya 5 MB'tan büyük. Onun için komut satırını kullan.",
+        "failed": "Dosya açılamadı ya da kaydedilemedi: {why}", "files": "Metin dosyaları", "every": "Bütün dosyalar",
+    },
+}
+WINDOW_LIMIT = 5 << 20
+
+
+def window_language() -> str:
+    """Turkish on a Turkish Windows (or a Turkish locale elsewhere), otherwise English."""
+    if sys.platform == "win32":
+        import ctypes
+        return "tr" if ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x1F else "en"
+    return "tr" if (os.environ.get("LC_ALL") or os.environ.get("LANG") or "").startswith("tr") else "en"
+
+
+def clean_text(text: str, mode: str = "spaces", invisible: bool = False) -> tuple[str, int]:
+    """Clean a piece of text. Returns the result and the number of characters removed."""
+    parts: list[str] = []
+    removed = clean_lines(text.splitlines(keepends=True) if mode == "all" else io.StringIO(text, newline=""),
+                          mode, invisible, parts.append)
+    return "".join(parts), removed
+
+
+class Window:
+    """Paste text on the left, read the cleaned text on the right. A file is only written with Save."""
+
+    def __init__(self, root, language: str) -> None:
+        import tkinter as tk
+        from tkinter import ttk
+
+        self.root, self.text = root, WINDOW_TEXT[language]
+        self.source: Path | None = None
+        self.encoding, self.newline = "utf-8", os.linesep
+        root.title(self.text["title"])
+        root.minsize(640, 420)
+        frame = ttk.Frame(root, padding=14)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure((0, 1), weight=1, uniform="panes")
+        frame.rowconfigure(3, weight=1)
+
+        self.mode = tk.StringVar(value="spaces")
+        self.invisible = tk.BooleanVar(value=False)
+        modes = ttk.Frame(frame)
+        modes.grid(row=0, column=0, columnspan=2, sticky="w")
+        for name in ("spaces", "trim", "collapse", "tabs", "all"):
+            ttk.Radiobutton(modes, text=self.text[name], value=name, variable=self.mode,
+                            command=self.refresh).pack(side="left", padx=(0, 14))
+        ttk.Checkbutton(frame, text=self.text["invisible"], variable=self.invisible,
+                        command=self.refresh).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 12))
+
+        self.before = self._pane(tk, ttk, frame, 0, self.text["before"])
+        self.after = self._pane(tk, ttk, frame, 1, self.text["after"])
+        self.after.configure(state="disabled")
+        self.before.bind("<<Modified>>", self._typed)
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        ttk.Button(buttons, text=self.text["open"], command=self.open).pack(side="left")
+        self.save_button = ttk.Button(buttons, text=self.text["save"], command=self.save)
+        self.save_button.pack(side="right")
+        self.copy_button = ttk.Button(buttons, text=self.text["copy"], command=self.copy)
+        self.copy_button.pack(side="right", padx=8)
+        self.status = ttk.Label(buttons)
+        self.status.pack(side="left", padx=12)
+        self.refresh()
+        self.before.focus_set()
+
+    def _pane(self, tk, ttk, frame, column: int, title: str):
+        pad = (0, 6) if column == 0 else (6, 0)
+        ttk.Label(frame, text=title).grid(row=2, column=column, sticky="w", padx=pad)
+        box = ttk.Frame(frame)
+        box.grid(row=3, column=column, sticky="nsew", padx=pad, pady=(4, 0))
+        text = tk.Text(box, width=10, height=8, wrap="word", undo=True, font=("Consolas", 11) if sys.platform == "win32" else "TkFixedFont", padx=8, pady=6)
+        bar = ttk.Scrollbar(box, command=text.yview)
+        text.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        text.pack(side="left", fill="both", expand=True)
+        return text
+
+    def _typed(self, _event=None) -> None:
+        if self.before.edit_modified():
+            self.before.edit_modified(False)
+            self.refresh()
+
+    def result(self) -> str:
+        return self.after.get("1.0", "end-1c")
+
+    def refresh(self) -> None:
+        source = self.before.get("1.0", "end-1c")
+        cleaned, removed = clean_text(source, self.mode.get(), self.invisible.get())
+        self.after.configure(state="normal")
+        self.after.replace("1.0", "end", cleaned)
+        self.after.configure(state="disabled")
+        for button in (self.copy_button, self.save_button):
+            button.state(["!disabled" if cleaned else "disabled"])
+        key = "empty" if not source else "none" if removed == 0 else "one" if removed == 1 else "removed"
+        self.status.configure(text=self.text[key].format(n=removed))
+
+    def load(self, path: Path) -> None:
+        if path.stat().st_size > WINDOW_LIMIT:
+            self.status.configure(text=self.text["big"])
+            return
+        encoding = detect_encoding(path)
+        with open(path, encoding=encoding, newline="") as f:
+            text = f.read()
+        self.source, self.encoding = path, encoding
+        self.newline = "\r\n" if "\r\n" in text else "\n"
+        self.before.replace("1.0", "end", text.replace("\r\n", "\n"))
+        self.refresh()
+
+    def write(self, path: Path) -> None:
+        with open(path, "w", encoding=self.encoding, newline=self.newline) as f:
+            f.write(self.result())
+        self.status.configure(text=self.text["saved"].format(name=path.name))
+
+    def _types(self) -> list[tuple[str, str]]:
+        return [(self.text["files"], "*.txt *.csv *.md *.log *.json"), (self.text["every"], "*.*")]
+
+    def _try(self, action, name: str) -> None:
+        if not name:
+            return
+        try:
+            action(Path(name))
+        except (OSError, UnicodeError) as e:
+            self.status.configure(text=self.text["failed"].format(why=getattr(e, "strerror", None) or e))
+
+    def open(self) -> None:
+        from tkinter import filedialog
+        self._try(self.load, filedialog.askopenfilename(parent=self.root, filetypes=self._types()))
+
+    def save(self) -> None:
+        from tkinter import filedialog
+        name = default_output(self.source or Path("text.txt")).name
+        self._try(self.write, filedialog.asksaveasfilename(parent=self.root, initialfile=name, defaultextension=".txt",
+                                                           filetypes=self._types()))
+
+    def copy(self) -> None:
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.result())
+        self.status.configure(text=self.text["copied"])
+
+
+def open_window() -> int:
+    try:
+        import tkinter as tk
+        if sys.platform == "win32":
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)  # sharp text on scaled screens
+        root = tk.Tk()
+    except Exception as e:  # no tkinter, or no screen to show it on
+        print(f"The window could not be opened ({e}). Give a file name instead, for example: deletespace notes.txt",
+              file=sys.stderr)
+        return 2
+    root.geometry("860x560")
+    Window(root, window_language())
+    root.mainloop()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    if not (sys.argv[1:] if argv is None else argv):
+        return open_window()
     parser = argparse.ArgumentParser(
-        description="Remove spaces from text files. The original is not changed unless you use --in-place.")
+        description="Remove spaces from text files. The original is not changed unless you use --in-place.",
+        epilog="Started without any arguments, it opens a window you can paste text into.")
     parser.add_argument("inputs", nargs="+", metavar="FILE",
                         help="text files to clean; wildcards like *.txt work, - reads from standard input")
     out = parser.add_mutually_exclusive_group()
