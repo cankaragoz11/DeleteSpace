@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **See what goes away:** the window marks the spaces that will be removed in your text (very long texts are cleaned without the marks).
+
+### Changed
+- **The window has a new look:** what to remove is chosen from one row of buttons, the text areas are clean cards, and dark or light colours follow your Windows setting. Still one file, still no packages needed.
+
 ## [1.1.0] - 2026-12-28
 
 ### Added
