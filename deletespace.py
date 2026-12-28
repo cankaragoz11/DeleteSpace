@@ -29,7 +29,7 @@ import tempfile
 import zlib
 from pathlib import Path
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 # Encodings tried when --encoding is not given. Files saved by old Notepad
 # versions on a Turkish Windows are cp1254 ("ANSI"), not UTF-8.

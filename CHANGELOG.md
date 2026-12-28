@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-28
+
 ### Added
 - **See what goes away:** the window marks the spaces that will be removed in your text (very long texts are cleaned without the marks).
 
