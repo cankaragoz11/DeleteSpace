@@ -16,14 +16,17 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import base64
 import codecs
 import glob
 import io
 import os
 import re
 import shutil
+import struct
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 __version__ = "1.1.0"
@@ -177,7 +180,7 @@ def _stdio(stream, encoding: str):
 
 WINDOW_TEXT = {
     "en": {
-        "title": "DeleteSpace", "before": "Your text", "after": "Result",
+        "title": "DeleteSpace", "before": "Your text", "after": "Result", "hint": "Paste or type here",
         "spaces": "All spaces", "trim": "Start and end of lines", "collapse": "Repeated spaces", "tabs": "Tabs",
         "all": "Everything, line breaks too", "invisible": "Invisible characters too (text copied from Word or the web)",
         "open": "Open file…", "save": "Save result…", "copy": "Copy result", "empty": "Paste or type some text on the left.",
@@ -186,7 +189,7 @@ WINDOW_TEXT = {
         "failed": "Could not open or save the file: {why}", "files": "Text files", "every": "All files",
     },
     "tr": {
-        "title": "DeleteSpace", "before": "Metnin", "after": "Sonuç",
+        "title": "DeleteSpace", "before": "Metnin", "after": "Sonuç", "hint": "Buraya yapıştır ya da yaz",
         "spaces": "Bütün boşluklar", "trim": "Satır başı ve sonu", "collapse": "Art arda boşluklar", "tabs": "Sekmeler",
         "all": "Hepsi, satır sonları da", "invisible": "Görünmez karakterler de (Word'den ya da siteden kopyalanan metin)",
         "open": "Dosya aç…", "save": "Sonucu kaydet…", "copy": "Sonucu kopyala", "empty": "Sol tarafa metin yapıştır ya da yaz.",
@@ -196,6 +199,34 @@ WINDOW_TEXT = {
     },
 }
 WINDOW_LIMIT = 5 << 20
+MARK_LIMIT, MARK_LINE = 50_000, 4_000  # longer texts or lines are cleaned the same way, but not marked: that would be slow
+
+# The picture in the title bar (assets/icon.ico, 48 pixels)
+ICON = (
+    "iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAMAAABg3Am1AAAAYFBMVEUeLmsDXGAfOl5qYFH7sjnQlkIfOl0gOl2Rnq+ut8R4iJwAAP82RVk/Pz+Fbk3Z"
+    "3eO6ws2/jEVtfpUgOlz9/f0AAAAbNVkePVwgOVstRWUiPWLn6u3M0tnEytM6UW8SLlON247DAAAAIHRSTlMOBHL///+oxv///wH/BP///////v8A/jAn"
+    "//7//////2fEwwQAAAFqSURBVHjavZbrcoQgDIUD3nXtts0SFdv6/m9ZEIrXZWGn7fmhTuSbAJoTQFi1IDxq2sY+2WFMP3Zdf6quBzvEAUwAz9GjgsM2"
+    "A0cpfYB6yxcAWC6R0CtCmQMYgIlc4mORzPU6QF14yHhNcL1YxWCoSI+G0AQmBQATRSiAspjXgBECBfQxQK+Azk1x1mHim2i3ZKAJBy2c1sMnskHaA4Tl"
+    "OOtarpJQfTXRcqA9UN1+VLsc07sLVjuABvfq9uFSTJ9L1KR4ANAK+PplwGxlOECXJLlQOECUvSSZShMMvKVJkmabXfIBmKUaUMRfAaSIqCmpHVWLTiMW"
+    "Hb2t8R/uH/6lI7D7ve8UUO2Cr4eKG6rRVuO6RG3djtWhRNW+zOU+yK0JGGcY6GACzlDozGXObCbcyCDSKiHKjJsou8fZ7mMaCsJzLUs3RQqZUN4w03YZ"
+    "BLbdpxv7fOdF1NFBnzxY390RHA4n6t4Kr9zp6Btgf66SiN4BBQAAAABJRU5ErkJggg=="
+)
+
+# The colours of the program's icon: navy and amber
+COLOURS = {
+    "dark": {
+        "back": "#121a27", "panel": "#1a2433", "line": "#2c394d", "text": "#eef2f8", "dim": "#a3b0c2", "button": "#243145",
+        "hover": "#2d3c54", "press": "#1e2a3c", "accent": "#ffaa3c", "accent_hover": "#ffbd66", "accent_press": "#e8952a",
+        "ink": "#1b1406", "off": "#1c2636", "off_text": "#66758a", "ring": "#ffd08c", "thumb": "#40506a", "select": "#35537d",
+        "mark": "#8a5a14", "good": "#ffbd66", "bad": "#ff8f8f",
+    },
+    "light": {
+        "back": "#eef1f6", "panel": "#ffffff", "line": "#d2d9e4", "text": "#16202f", "dim": "#56647a", "button": "#ffffff",
+        "hover": "#e5eaf2", "press": "#d6deea", "accent": "#203a5c", "accent_hover": "#2c4d78", "accent_press": "#182d49",
+        "ink": "#ffffff", "off": "#e3e7ee", "off_text": "#8b97a8", "ring": "#e08a14", "thumb": "#bcc6d4", "select": "#c4d8f3",
+        "mark": "#ffcf8a", "good": "#203a5c", "bad": "#b3261e",
+    },
+}
 
 
 def window_language() -> str:
@@ -214,67 +245,294 @@ def clean_text(text: str, mode: str = "spaces", invisible: bool = False) -> tupl
     return "".join(parts), removed
 
 
+def removed_ranges(source: str, cleaned: str, mode: str = "spaces") -> list[tuple[int, int]]:
+    """Which parts of the text were taken out, as (start, end) positions."""
+    ranges: list[tuple[int, int]] = []
+    kept = 0
+    for i, char in enumerate(source):
+        wanted = cleaned[kept] if kept < len(cleaned) else ""
+        if mode == "tabs" and char == "\t":
+            same = False  # a space after it is the one that stays
+        else:
+            same = char == wanted or (wanted == " " and char.isspace() and char not in "\r\n")
+        if same:
+            kept += 1
+        elif ranges and ranges[-1][1] == i:
+            ranges[-1] = (ranges[-1][0], i + 1)
+        else:
+            ranges.append((i, i + 1))
+    return ranges
+
+
+def rounded_png(size: int, radius: float, fill: str, border: str | None = None, width: float = 0) -> bytes:
+    """A square PNG with smooth round corners; tkinter itself only draws jagged ones. Stretched by its middle."""
+    colours = [bytes.fromhex(c[1:]) if c else b"\0\0\0" for c in (fill, border)]
+
+    def inside(x: float, y: float, inset: float) -> bool:
+        r = max(radius - inset, 0)
+        dx = max(inset + r - x, x - (size - inset - r), 0)
+        dy = max(inset + r - y, y - (size - inset - r), 0)
+        return dx * dx + dy * dy <= r * r and inset <= x <= size - inset and inset <= y <= size - inset
+
+    steps = [(i + 0.5) / 4 for i in range(4)]
+    raw = bytearray()
+    for y in range(size):
+        raw.append(0)
+        for x in range(size):
+            points = [(x + a, y + b) for a in steps for b in steps]
+            outer = sum(inside(px, py, 0) for px, py in points)
+            inner = sum(inside(px, py, width) for px, py in points) if border else outer
+            mix = inner / outer if outer else 0
+            raw += bytes(round(a * mix + b * (1 - mix)) for a, b in zip(colours[0], colours[1]))
+            raw.append(round(outer * 255 / 16))
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(bytes(raw))) + chunk(b"IEND", b""))
+
+
+def dark_mode() -> bool:
+    """The light or dark choice made in the Windows settings; light elsewhere."""
+    if sys.platform != "win32":
+        return False
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+            return winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
+    except OSError:
+        return False
+
+
+class Skin:
+    """Colours, fonts and rounded shapes for the standard ttk widgets, sharp at every screen scale."""
+
+    def __init__(self, root, dark: bool) -> None:
+        import tkinter as tk
+        from tkinter import font, ttk
+
+        self.tk, self.root, self.dark = tk, root, dark
+        self.c = c = COLOURS["dark" if dark else "light"]
+        self.scale = max(root.winfo_fpixels("1i") / 96, 1)
+        self.images: list = []  # tkinter forgets pictures nobody holds on to
+        families = set(font.families(root))
+
+        def pick(standard: str, *wanted: str) -> str:
+            return next((f for f in wanted if f in families), font.nametofont(standard, root).actual("family"))
+        self.ui = pick("TkDefaultFont", "Segoe UI Variable Text", "Segoe UI")
+        self.mono = pick("TkFixedFont", "Cascadia Mono", "Consolas")
+        root.configure(background=c["back"])
+        self.images.append(tk.PhotoImage(master=root, data=ICON))
+        root.iconphoto(True, self.images[0])
+        s = self.style = ttk.Style(root)
+        s.theme_use("clam")
+        s.configure(".", background=c["back"], foreground=c["text"], font=(self.ui, 10), borderwidth=0,
+                    focuscolor=c["back"])
+        s.configure("Dim.TLabel", foreground=c["dim"])
+        s.configure("Head.TLabel", font=(self.ui, 10, "bold"))
+
+        self.face("Panel", 12, (c["panel"], c["line"]))
+        s.layout("Panel.TFrame", [("Panel.face", {"sticky": "nswe"})])
+        for name in ("Panel.TLabel", "PanelDim.TLabel", "PanelTitle.TLabel"):
+            s.configure(name, background=c["panel"])
+        s.configure("Inner.TFrame", background=c["panel"])
+        s.configure("PanelDim.TLabel", foreground=c["dim"])
+        s.configure("PanelTitle.TLabel", font=(self.ui, 15, "bold"))
+
+        self.button("TButton", (c["button"], c["line"]), (c["hover"], c["line"]), (c["press"], c["line"]), c["text"])
+        self.button("Accent.TButton", (c["accent"], None), (c["accent_hover"], None), (c["accent_press"], None),
+                    c["ink"], "bold")
+
+        # The bar at the edge of a list: only a thumb, no arrows
+        self.face("Thin.Vertical.Scrollbar.trough", 1, (c["panel"], None))
+        self.face("Thin.Vertical.Scrollbar.thumb", 3, (c["thumb"], None), active=(c["dim"], None), size=6)
+        s.layout("Thin.Vertical.TScrollbar", [("Thin.Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
+            ("Thin.Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
+        self._title_bar()
+
+    def px(self, n: float) -> int:
+        return round(n * self.scale)
+
+    def image(self, radius: float, look: tuple, size: int = 0, line: float = 1):
+        r = self.px(radius)
+        png = rounded_png(self.px(size) if size else 2 * r + 4, r, look[0], look[1], max(self.px(line), 1))
+        self.images.append(self.tk.PhotoImage(master=self.root, data=base64.b64encode(png)))
+        return self.images[-1]
+
+    def pill(self, track: bytes, knob: bytes, on: bool):
+        """A switch: the round track pulled wide, with the knob at one end and a gap for the text after it."""
+        photo = self.tk.PhotoImage
+        ends, dot = (photo(master=self.root, data=base64.b64encode(p)) for p in (track, knob))
+        size, small, wide = ends.width(), dot.width(), self.px(36)
+        whole = photo(master=self.root, width=wide + self.px(10), height=size)
+        call, half = self.root.tk.call, size // 2
+        call(whole, "copy", ends, "-from", 0, 0, half, size, "-to", 0, 0)
+        call(whole, "copy", ends, "-from", half, 0, half + 1, size, "-to", half, 0, wide - half, size)
+        call(whole, "copy", ends, "-from", size - half, 0, size, size, "-to", wide - half, 0)
+        gap = (size - small) // 2
+        call(whole, "copy", dot, "-to", wide - small - gap if on else gap, gap)
+        self.images.append(whole)
+        return whole
+
+    def face(self, name: str, radius: float, look: tuple, size: int = 0, **states) -> None:
+        """A stretchable background for a widget; states such as active=(fill, border) change its look."""
+        element = name if "." in name else name + ".face"
+        order = [k for k in ("disabled", "pressed", "selected", "focus", "active") if k in states]
+        extra = [(k, self.image(radius, states[k], size, 2 if k == "focus" else 1)) for k in order]
+        self.style.element_create(element, "image", self.image(radius, look, size), *extra,
+                                  border=self.px(radius) + 1 if not size else self.px(size) // 2, sticky="nswe")
+
+    def button(self, style: str, normal: tuple, hover: tuple, press: tuple, ink: str, weight: str = "normal") -> None:
+        c, name = self.c, style.replace(".", "")
+        self.face(name, 8, normal, active=hover, pressed=press, disabled=(c["off"], None), focus=(normal[0], c["ring"]))
+        self.style.layout(style, [(name + ".face", {"sticky": "nswe", "children": [
+            ("Button.padding", {"sticky": "nswe", "children": [("Button.label", {"sticky": "nswe"})]})]})])
+        self.style.configure(style, foreground=ink, padding=(self.px(14), self.px(7)), anchor="center",
+                             font=(self.ui, 10, weight))
+        self.style.map(style, foreground=[("disabled", c["off_text"])], background=[])
+
+    def bar(self, box, widget) -> None:
+        """A thin scrollbar on top of the widget's right edge, there only when there is something to scroll."""
+        from tkinter import ttk
+        bar = ttk.Scrollbar(box, orient="vertical", style="Thin.Vertical.TScrollbar", command=widget.yview)
+
+        def moved(first: str, last: str) -> None:
+            bar.set(first, last)
+            if float(first) <= 0 and float(last) >= 1:
+                bar.place_forget()
+            else:
+                bar.place(relx=1, rely=0, relheight=1, anchor="ne", width=self.px(6))
+        widget.configure(yscrollcommand=moved)
+
+    def _title_bar(self) -> None:
+        if sys.platform != "win32" or not self.dark:
+            return
+        import ctypes
+        self.root.update_idletasks()
+        window = ctypes.windll.user32.GetParent(self.root.winfo_id())
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(window, 20, ctypes.byref(ctypes.c_int(1)), 4)  # dark title bar
+
+
 class Window:
     """Paste text on the left, read the cleaned text on the right. A file is only written with Save."""
 
-    def __init__(self, root, language: str) -> None:
+    def __init__(self, root, language: str, dark: bool | None = None) -> None:
         import tkinter as tk
         from tkinter import ttk
 
         self.root, self.text = root, WINDOW_TEXT[language]
         self.source: Path | None = None
         self.encoding, self.newline = "utf-8", os.linesep
+        self.skin = skin = Skin(root, dark_mode() if dark is None else dark)
+        px, c = skin.px, skin.c
         root.title(self.text["title"])
-        root.minsize(640, 420)
-        frame = ttk.Frame(root, padding=14)
+        frame = ttk.Frame(root, padding=(px(20), px(18), px(20), px(18)))
         frame.pack(fill="both", expand=True)
         frame.columnconfigure((0, 1), weight=1, uniform="panes")
-        frame.rowconfigure(3, weight=1)
+        frame.rowconfigure(2, weight=1)
 
+        # What to remove: one of five, drawn as buttons that stay pressed
+        skin.face("Mode", 8, (c["panel"], None), active=(c["hover"], None), focus=(c["panel"], c["ring"]))
+        skin.face("ModeOn", 8, (c["accent"], None), focus=(c["accent"], c["ring"]))
+        for style, face in (("Mode.TRadiobutton", "Mode.face"), ("ModeOn.TRadiobutton", "ModeOn.face")):
+            skin.style.layout(style, [(face, {"sticky": "nswe", "children": [
+                ("Radiobutton.padding", {"sticky": "nswe", "children": [("Radiobutton.label", {"sticky": "nswe"})]})]})])
+            skin.style.configure(style, padding=(px(13), px(6)), foreground=c["dim"], background=c["panel"])
+            skin.style.map(style, foreground=[("selected", c["ink"]), ("active", c["text"])], background=[])
         self.mode = tk.StringVar(value="spaces")
         self.invisible = tk.BooleanVar(value=False)
-        modes = ttk.Frame(frame)
-        modes.grid(row=0, column=0, columnspan=2, sticky="w")
+        bar = ttk.Frame(frame, style="Panel.TFrame", padding=px(5))
+        bar.grid(row=0, column=0, columnspan=2, sticky="w")
+        self.modes = {}
         for name in ("spaces", "trim", "collapse", "tabs", "all"):
-            ttk.Radiobutton(modes, text=self.text[name], value=name, variable=self.mode,
-                            command=self.refresh).pack(side="left", padx=(0, 14))
-        ttk.Checkbutton(frame, text=self.text["invisible"], variable=self.invisible,
-                        command=self.refresh).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 12))
+            self.modes[name] = ttk.Radiobutton(bar, text=self.text[name], value=name, variable=self.mode, command=self.refresh)
+            self.modes[name].pack(side="left", padx=(0, 0 if name == "all" else px(2)))
 
+        self._switch(ttk, frame).grid(row=1, column=0, columnspan=2, sticky="w", pady=(px(12), px(14)))
         self.before = self._pane(tk, ttk, frame, 0, self.text["before"])
         self.after = self._pane(tk, ttk, frame, 1, self.text["after"])
         self.after.configure(state="disabled")
+        self.before.tag_configure("gone", background=c["mark"])
+        self.before.tag_raise("sel")
         self.before.bind("<<Modified>>", self._typed)
+        self.hint = ttk.Label(self.before, text=self.text["hint"], style="PanelDim.TLabel", cursor="xterm",
+                              font=(skin.mono, 11))
+        self.hint.bind("<Button-1>", lambda _e: self.before.focus_set())
 
         buttons = ttk.Frame(frame)
-        buttons.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        buttons.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(px(16), 0))
         ttk.Button(buttons, text=self.text["open"], command=self.open).pack(side="left")
+        self.copy_button = ttk.Button(buttons, text=self.text["copy"], command=self.copy, style="Accent.TButton")
+        self.copy_button.pack(side="right")
         self.save_button = ttk.Button(buttons, text=self.text["save"], command=self.save)
-        self.save_button.pack(side="right")
-        self.copy_button = ttk.Button(buttons, text=self.text["copy"], command=self.copy)
-        self.copy_button.pack(side="right", padx=8)
+        self.save_button.pack(side="right", padx=px(8))
         self.status = ttk.Label(buttons)
-        self.status.pack(side="left", padx=12)
+        self.status.pack(side="left", padx=px(14))
         self.refresh()
+        choices = sum(button.winfo_reqwidth() for button in self.modes.values()) + 4 * px(2) + 2 * px(5)
+        root.minsize(max(px(740), choices + px(40)), px(440))  # never so narrow that a choice is cut off
         self.before.focus_set()
 
+    def _switch(self, ttk, frame):
+        """The check box as an on/off switch."""
+        skin, c = self.skin, self.skin.c
+        pictures = []
+        for on in (False, True):
+            track = rounded_png(skin.px(20), skin.px(10), c["accent"] if on else c["thumb"])
+            knob = rounded_png(skin.px(14), skin.px(7), c["ink"] if on else c["panel"])
+            pictures.append(skin.pill(track, knob, on))
+        skin.style.element_create("Switch.indicator", "image", pictures[0], ("selected", pictures[1]), sticky="")
+        skin.style.layout("Switch.TCheckbutton", [("Checkbutton.padding", {"sticky": "nswe", "children": [
+            ("Switch.indicator", {"side": "left", "sticky": ""}),
+            ("Checkbutton.focus", {"side": "left", "sticky": "w", "children": [("Checkbutton.label", {"sticky": "nswe"})]})]})])
+        skin.style.configure("Switch.TCheckbutton", padding=(skin.px(2), skin.px(2)), foreground=c["text"], focuscolor=c["ring"])
+        skin.style.map("Switch.TCheckbutton", background=[])
+        return ttk.Checkbutton(frame, text=self.text["invisible"], variable=self.invisible, command=self.refresh,
+                               style="Switch.TCheckbutton")
+
     def _pane(self, tk, ttk, frame, column: int, title: str):
-        pad = (0, 6) if column == 0 else (6, 0)
-        ttk.Label(frame, text=title).grid(row=2, column=column, sticky="w", padx=pad)
-        box = ttk.Frame(frame)
-        box.grid(row=3, column=column, sticky="nsew", padx=pad, pady=(4, 0))
-        font = ("Consolas", 11) if sys.platform == "win32" else "TkFixedFont"
-        text = tk.Text(box, width=10, height=8, wrap="word", undo=True, font=font, padx=8, pady=6)
-        bar = ttk.Scrollbar(box, command=text.yview)
-        text.configure(yscrollcommand=bar.set)
-        bar.pack(side="right", fill="y")
-        text.pack(side="left", fill="both", expand=True)
+        skin, c = self.skin, self.skin.c
+        px = skin.px
+        box = ttk.Frame(frame, style="Panel.TFrame", padding=(px(4), px(12), px(4), px(8)))
+        box.grid(row=2, column=column, sticky="nsew", padx=(0, px(7)) if column == 0 else (px(7), 0))
+        ttk.Label(box, text=title, style="PanelDim.TLabel").pack(anchor="w", padx=px(12), pady=(0, px(4)))
+        inner = ttk.Frame(box, style="Inner.TFrame")
+        inner.pack(fill="both", expand=True)
+        text = tk.Text(inner, width=10, height=8, wrap="word", undo=True, font=(skin.mono, 11),
+                       padx=px(12), pady=px(4), spacing3=px(3), background=c["panel"], foreground=c["text"],
+                       insertbackground=c["text"], insertwidth=px(2),
+                       selectbackground=c["select"], selectforeground=c["text"], borderwidth=0, highlightthickness=0)
+        text.pack(fill="both", expand=True)
+        skin.bar(inner, text)
         return text
 
     def _typed(self, _event=None) -> None:
         if self.before.edit_modified():
             self.before.edit_modified(False)
             self.refresh()
+
+    def _mark(self, source: str, cleaned: str, mode: str) -> None:
+        """Show in the left text what is taken out."""
+        self.before.tag_remove("gone", "1.0", "end")
+        if len(source) > MARK_LIMIT or max(map(len, source.split("\n"))) > MARK_LINE:
+            return
+        wide = self.skin.tk.TkVersion < 9  # Tk 8 gives an emoji two columns
+        places: list[str] = []
+        line, seen, column = 1, 0, 0
+        for start, end in removed_ranges(source, cleaned, mode):
+            for place in (start, end):
+                passed = source[seen:place]
+                if "\n" in passed:
+                    line += passed.count("\n")
+                    passed, column = passed[passed.rindex("\n") + 1:], 0
+                column += len(passed) + (sum(char > "\uffff" for char in passed) if wide else 0)
+                seen = place
+                places.append(f"{line}.{column}")
+        if places:
+            self.before.tag_add("gone", *places)
+
+    def say(self, message: str, tone: str = "dim") -> None:
+        self.status.configure(text=message, foreground=self.skin.c[tone])
 
     def result(self) -> str:
         return self.after.get("1.0", "end-1c")
@@ -285,14 +543,21 @@ class Window:
         self.after.configure(state="normal")
         self.after.replace("1.0", "end", cleaned)
         self.after.configure(state="disabled")
+        self._mark(source, cleaned, self.mode.get())
+        if source:
+            self.hint.place_forget()
+        else:
+            self.hint.place(x=self.skin.px(3), y=0)  # beside the cursor, not on it
+        for name, button in self.modes.items():
+            button.configure(style="ModeOn.TRadiobutton" if name == self.mode.get() else "Mode.TRadiobutton")
         for button in (self.copy_button, self.save_button):
             button.state(["!disabled" if cleaned else "disabled"])
         key = "empty" if not source else "none" if removed == 0 else "one" if removed == 1 else "removed"
-        self.status.configure(text=self.text[key].format(n=removed))
+        self.say(self.text[key].format(n=removed), "text" if removed else "dim")
 
     def load(self, path: Path) -> None:
         if path.stat().st_size > WINDOW_LIMIT:
-            self.status.configure(text=self.text["big"])
+            self.say(self.text["big"], "bad")
             return
         encoding = detect_encoding(path)
         with open(path, encoding=encoding, newline="") as f:
@@ -305,7 +570,7 @@ class Window:
     def write(self, path: Path) -> None:
         with open(path, "w", encoding=self.encoding, newline=self.newline) as f:
             f.write(self.result())
-        self.status.configure(text=self.text["saved"].format(name=path.name))
+        self.say(self.text["saved"].format(name=path.name), "good")
 
     def _types(self) -> list[tuple[str, str]]:
         return [(self.text["files"], "*.txt *.csv *.md *.log *.json"), (self.text["every"], "*.*")]
@@ -316,7 +581,7 @@ class Window:
         try:
             action(Path(name))
         except (OSError, UnicodeError) as e:
-            self.status.configure(text=self.text["failed"].format(why=getattr(e, "strerror", None) or e))
+            self.say(self.text["failed"].format(why=getattr(e, "strerror", None) or e), "bad")
 
     def open(self) -> None:
         from tkinter import filedialog
@@ -331,7 +596,7 @@ class Window:
     def copy(self) -> None:
         self.root.clipboard_clear()
         self.root.clipboard_append(self.result())
-        self.status.configure(text=self.text["copied"])
+        self.say(self.text["copied"], "good")
 
 
 def open_window(file: str = "") -> int:
@@ -347,8 +612,10 @@ def open_window(file: str = "") -> int:
         return 2
     if getattr(sys, "frozen", False):
         root.iconbitmap(default=sys.executable)  # DeleteSpace.exe carries its own icon
-    root.geometry("860x560")
+    root.withdraw()  # shown when it is complete, so it does not flash up unstyled
     window = Window(root, window_language())
+    root.geometry(f"{window.skin.px(940)}x{window.skin.px(600)}")
+    root.deiconify()
     window._try(window.load, file)
     root.mainloop()
     return 0

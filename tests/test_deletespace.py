@@ -263,7 +263,7 @@ def test_both_languages_have_every_text():
 
 
 @pytest.fixture
-def window():
+def window(request):
     tk = pytest.importorskip("tkinter")
     for attempt in range(5):  # creating Tk many times in one process fails now and then on Windows
         try:
@@ -274,7 +274,7 @@ def window():
                 pytest.skip("no screen")
             time.sleep(0.2)
     root.withdraw()
-    yield ds.Window(root, "en")
+    yield ds.Window(root, getattr(request, "param", "en"))
     root.destroy()
 
 
@@ -320,3 +320,50 @@ def test_the_program_without_a_console_opens_the_file_in_the_window(monkeypatch)
         m.setattr(ds.sys, "stdout", None)
         assert ds.main(["notes.txt", "other.txt"]) == 0
     assert opened == ["", "notes.txt"]
+
+
+@pytest.mark.parametrize("mode", ds.MODES)
+def test_marks_cover_exactly_what_is_removed(mode):
+    source = "  a  b\tc \t\n\n d\u00a0e\u200bf  \r\ng"
+    cleaned, removed = ds.clean_text(source, mode, invisible=True)
+    ranges = ds.removed_ranges(source, cleaned, mode)
+    assert sum(end - start for start, end in ranges) == removed
+    kept = "".join(source[a:b] for a, b in zip([0] + [e for _, e in ranges], [s for s, _ in ranges] + [len(source)]))
+    assert "".join(kept.split()) == "".join(cleaned.split())
+
+
+def test_a_removed_tab_is_marked_and_not_the_space_beside_it():
+    for source, tab in (("a\t b", 1), ("a \tb", 2)):
+        cleaned, _ = ds.clean_text(source, "tabs")
+        assert ds.removed_ranges(source, cleaned, "tabs") == [(tab, tab + 1)]
+
+
+def test_window_marks_what_goes_away_after_an_emoji(window):
+    window.before.insert("1.0", "a\n\U0001f600 a")
+    window.root.update()
+    first, last = window.before.tag_ranges("gone")
+    assert window.before.get(first, last) == " "
+
+
+@pytest.mark.parametrize("dark", [True, False])
+def test_colours_can_be_read(dark):
+    def light(colour):
+        parts = [int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        parts = [p / 12.92 if p <= 0.04045 else ((p + 0.055) / 1.055) ** 2.4 for p in parts]
+        return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+
+    def contrast(a, b):
+        a, b = sorted((light(a), light(b)))
+        return (b + 0.05) / (a + 0.05)
+    c = ds.COLOURS["dark" if dark else "light"]
+    for text, behind in (("text", "back"), ("text", "panel"), ("text", "button"), ("dim", "back"), ("dim", "panel"),
+                         ("ink", "accent"),
+                         ("text", "mark"), ("text", "select"), ("good", "back"), ("bad", "back")):
+        assert contrast(c[text], c[behind]) >= 4.5, (text, behind)
+
+
+@pytest.mark.parametrize("window", ["en", "tr"], indirect=True)
+def test_no_choice_is_cut_off_in_the_smallest_window(window):
+    window.root.update()
+    bar = window.modes["all"].master
+    assert window.root.minsize()[0] >= bar.winfo_reqwidth() + window.skin.px(40)
